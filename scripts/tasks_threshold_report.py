@@ -23,9 +23,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import config  # noqa: E402
 from evaluate_predictions import load_scores  # noqa: E402
-from utils.evaluation_tools import normalize_task, open_tasks, task_similarity  # noqa: E402
+from utils.evaluation_tools import DEFAULT_TASK_THRESHOLD, normalize_task, open_tasks, task_similarity  # noqa: E402
 
-THRESHOLDS = [1.0, 0.9, 0.8, 0.75, 0.7, 0.6, 0.5]
+THRESHOLDS = [1.0, 0.9, 0.8, 0.75, 0.7, 0.6, 0.55, 0.5]
 BANDS = [(0.9, 1.0), (0.8, 0.9), (0.7, 0.8), (0.6, 0.7), (0.5, 0.6), (0.4, 0.5)]
 
 
@@ -79,12 +79,14 @@ def main():
     print("\n    ¿A partir de qué banda dirías que ya es la misma tarea? Ese es el umbral.")
 
     print("\n=== 2. F1 de tareas por ruta según el umbral (media por paper de test)")
+    # Una sola lectura de las predicciones para todos los umbrales: si el experimento sigue escribiendo, cada
+    # columna se calcula sobre exactamente los mismos papers.
+    df, _ = load_scores(out, profile, extra_task_thresholds=THRESHOLDS)
     rows = {}
-    for th in THRESHOLDS:
-        df, _ = load_scores(out, profile, task_threshold=th)
-        for cfg, g in df.groupby("config", sort=False):
-            rows.setdefault(cfg, {})[th] = g.groupby("arxiv_id")["tasks_f1"].mean().mean()
-    print(f"    {'ruta':26s}" + "".join(f"{('>=' + str(t)):>8s}" for t in THRESHOLDS))
+    for cfg, g in df.groupby("config", sort=False):
+        rows[cfg] = {th: g.groupby("arxiv_id")[f"tasks_f1_t{round(th * 100):03d}"].mean().mean() for th in THRESHOLDS}
+    print("    (papers de test evaluados por ruta: " + ", ".join(f"{c}={g['arxiv_id'].nunique()}" for c, g in df.groupby('config', sort=False)) + ")")
+    print(f"    {'ruta':26s}" + "".join(f"{('>=' + str(t)):>8s}" for t in THRESHOLDS) + f"   (usado: {DEFAULT_TASK_THRESHOLD})")
     for cfg, vals in rows.items():
         print(f"    {cfg:26s}" + "".join(f"{vals[t]:8.3f}" for t in THRESHOLDS))
     print("\n    Si las rutas se ordenan igual con cualquier umbral, elegirlo no cambia la conclusión.")

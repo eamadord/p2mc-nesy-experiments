@@ -192,9 +192,12 @@ def normalize_task(task):
 # Palabras que no distinguen una tarea de otra al medir el solapamiento.
 _TASK_STOPWORDS = {"a", "an", "the", "of", "for", "in", "on", "and", "with", "to", "using", "via", "by", "from", "at", "as"}
 
-# Umbral PROVISIONAL de solapamiento (Dice) para dar dos tareas por la misma. Ningún umbral único sobre el
-# solapamiento de palabras separa bien todos los pares: se decide con scripts/tasks_threshold_report.py.
-DEFAULT_TASK_THRESHOLD = 0.8
+# Umbral de solapamiento (Dice) para dar dos tareas por la misma. Elegido tras revisar pares reales con
+# scripts/tasks_threshold_report.py: de 0,6 a 0,7 los pares son coherentes y por debajo de 0,6 al menos la
+# mitad no tienen relación. El Dice toma valores discretos (…, 0,50, 0,57, 0,67, 0,75, 0,80, …), así que
+# cualquier umbral entre 0,58 y 0,67 da el mismo resultado. Ningún umbral único separa bien todos los pares:
+# conviene declararlo en el paper junto a la sensibilidad del F1 al umbral.
+DEFAULT_TASK_THRESHOLD = 0.6
 
 
 def task_tokens(task):
@@ -377,7 +380,7 @@ PRIMARY_METRIC = {
 }
 
 
-def score_paper(pred, gt, labelset=None, task_threshold=DEFAULT_TASK_THRESHOLD):
+def score_paper(pred, gt, labelset=None, task_threshold=DEFAULT_TASK_THRESHOLD, extra_task_thresholds=()):
     """
     pred: dict con name (str), category (str), tasks, repo, datasets, metrics (listas)
     gt:   dict con las mismas claves (ground truth)
@@ -394,6 +397,8 @@ def score_paper(pred, gt, labelset=None, task_threshold=DEFAULT_TASK_THRESHOLD):
     predicted_tasks = open_tasks(pred)
     out["tasks_p"], out["tasks_r"], out["tasks_f1"] = soft_prf(predicted_tasks, gt.get("tasks"), task_threshold)
     out["tasks_exact_p"], out["tasks_exact_r"], out["tasks_exact_f1"] = set_prf(predicted_tasks, gt.get("tasks"), normalize_task)
+    for th in extra_task_thresholds:      # F1 con otros umbrales, de la MISMA predicción (análisis de sensibilidad)
+        out[f"tasks_f1_t{round(th * 100):03d}"] = soft_prf(predicted_tasks, gt.get("tasks"), th)[2]
 
     for field, normalizer in (
         ("repo", normalize_url),

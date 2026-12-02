@@ -72,7 +72,8 @@ def wilcoxon_p(diffs):
         return math.nan
 
 
-def load_scores(results_dir, profile, use_bertscore=False, task_threshold=DEFAULT_TASK_THRESHOLD):
+def load_scores(results_dir, profile, use_bertscore=False, task_threshold=DEFAULT_TASK_THRESHOLD,
+                extra_task_thresholds=()):
     results_dir = Path(results_dir)
     corpus_path = results_dir / "cache" / "corpus.jsonl"
     split = json.loads((results_dir / "split.json").read_text())
@@ -101,7 +102,8 @@ def load_scores(results_dir, profile, use_bertscore=False, task_threshold=DEFAUL
                     pid = r["arxiv_id"]
                     if pid not in gt:      # llm.jsonl también contiene el pool
                         continue
-                    s = score_paper(r["fields"], gt[pid], labelset=labelset, task_threshold=task_threshold)
+                    s = score_paper(r["fields"], gt[pid], labelset=labelset, task_threshold=task_threshold,
+                                    extra_task_thresholds=extra_task_thresholds)
                     if use_bertscore:
                         s["name_bertscore"] = bertscore_name(r["fields"].get("name"), gt[pid].get("name"))
                     u = r.get("usage", {})

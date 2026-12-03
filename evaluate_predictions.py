@@ -11,6 +11,9 @@ Salidas (en results/<generación>/ y results/):
   f1_vs_threshold_<gen>.png
   summary_by_area.csv    (solo si el corpus tiene áreas) puntuación por área de investigación
                          y fracción de casos recuperados que son del mismo área
+  case_copy.csv          DIAGNÓSTICO DE COPIA (rutas cbr): por campo, en qué fracción de papers la predicción es
+                         idéntica al valor del caso recuperado, y la puntuación cuando copia y cuando no
+                         (y la que sacó `small` en esos mismos papers)
 
 Uso:
   python evaluate_predictions.py --dataset hetero
@@ -27,13 +30,18 @@ import numpy as np
 import pandas as pd
 
 import config
-from utils.evaluation_tools import DEFAULT_TASK_THRESHOLD, PRIMARY_METRIC, bertscore_name, score_paper
+from utils.evaluation_tools import (DEFAULT_TASK_THRESHOLD, PRIMARY_METRIC, bertscore_name, same_as_case,
+                                    score_paper)
 
 RESOURCE_COLS = ["extraction_wall_s", "llm_compute_s", "llm_load_s", "prompt_tokens",
                  "gen_tokens", "llm_calls", "llm_failed_calls", "retrieval_s"]
 FIELD_ORDER = ["name", "category", "tasks", "tasks_exact", "repo", "datasets", "metrics"]
+COPY_FIELDS = ["name", "category", "tasks", "repo", "datasets", "metrics"]
+REPO_NOTE = ("Nota: el repo es único de cada paper y en P2MC lo extrae SOMEF, no el LLM; no cabe esperar que un caso "
+             "similar lo aporte. Conviene reportarlo aparte y no mezclarlo con la comparación del CBR.")
 
-_CFG_RE = re.compile(r"^(?P<route>retrieval_only|cbr)_(?:(?P<gtloo>gtloo)|t(?P<thr>\d+)_s(?P<seed>\d+))(?:_k(?P<k>\d+))?$")
+_CFG_RE = re.compile(r"^(?P<route>retrieval_only|cbr)_(?:(?P<gtloo>gtloo)|t(?P<thr>\d+)_s(?P<seed>\d+))"
+                     r"(?:_k(?P<k>\d+))?(?:_p-(?P<pol>[A-Za-z0-9]+))?$")
 
 
 def parse_config(stem):
@@ -44,12 +52,14 @@ def parse_config(stem):
         return None
     route = m.group("route")
     k = int(m.group("k")) if m.group("k") else 1
+    pol = m.group("pol")
+    rname = f"{route}[{pol}]" if pol else route        # EXP 3: cbr[politica]
     if m.group("gtloo"):
-        cfg = f"{route}@oracle_gt" + (f"_k{k}" if k != 1 else "")
-        return {"config": cfg, "route": route, "threshold": "oracle", "seed": 0, "k": k}
+        cfg = f"{rname}@oracle_gt" + (f"_k{k}" if k != 1 else "")
+        return {"config": cfg, "route": rname, "threshold": "oracle", "seed": 0, "k": k}
     thr = int(m.group("thr"))
-    cfg = f"{route}@{thr}" + (f"_k{k}" if k != 1 else "")
-    return {"config": cfg, "route": route, "threshold": thr, "seed": int(m.group("seed")), "k": k}
+    cfg = f"{rname}@{thr}" + (f"_k{k}" if k != 1 else "")
+    return {"config": cfg, "route": rname, "threshold": thr, "seed": int(m.group("seed")), "k": k}
 
 
 def bootstrap_ci(values, n_boot=2000, seed=0, alpha=0.05):
@@ -86,9 +96,25 @@ def load_scores(results_dir, profile, use_bertscore=False, task_threshold=DEFAUL
             if p["arxiv_id"] in test:
                 gt[p["arxiv_id"]] = p["gt"]
     labelset = config.category_labelset(profile)
+    open_mode = bool(profile.get("open"))
+
+    def gt_case_fields(g):
+        name = g.get("name")
+        name = name[0] if isinstance(name, list) and name else (name or "")
+        cat = (" ".join(str(g.get("category") or "").split()) if open_mode else labelset.canonical(g.get("category")) or "")
+        return {"name": name, "category": cat, "tasks": g.get("tasks") or [], "tasks_raw": g.get("tasks") or [],
+                "repo": g.get("repo") or [], "datasets": g.get("datasets") or [], "metrics": g.get("metrics") or []}
 
     rows = []
     for gen_dir in sorted(d for d in results_dir.iterdir() if (d / "predictions").is_dir()):
+        llm_fields = {}
+        llm_path = gen_dir / "predictions" / "llm.jsonl"
+        if llm_path.is_file():
+            with open(llm_path, encoding="utf-8") as f:
+                for line in f:
+                    if line.strip():
+                        r0 = json.loads(line)
+                        llm_fields[r0["arxiv_id"]] = r0["fields"]
         for path in sorted((gen_dir / "predictions").glob("*.jsonl")):
             cfg = parse_config(path.stem)
             if cfg is None:
@@ -103,7 +129,12 @@ def load_scores(results_dir, profile, use_bertscore=False, task_threshold=DEFAUL
                     if pid not in gt:      # llm.jsonl también contiene el pool
                         continue
                     s = score_paper(r["fields"], gt[pid], labelset=labelset, task_threshold=task_threshold,
-                                    extra_task_thresholds=extra_task_thresholds)
+                                    extra_task_thresholds=extra_task_thresholds, open_mode=open_mode)
+                    if cfg["route"].startswith("cbr") and r.get("retrieved"):
+                        cid = r["retrieved"][0]["arxiv_id"]
+                        case = gt_case_fields(gt[cid]) if cfg["threshold"] == "oracle" and cid in gt else llm_fields.get(cid)
+                        for fld in COPY_FIELDS:
+                            s[f"copy_{fld}"] = same_as_case(fld, r["fields"], case) if case else math.nan
                     if use_bertscore:
                         s["name_bertscore"] = bertscore_name(r["fields"].get("name"), gt[pid].get("name"))
                     u = r.get("usage", {})
@@ -182,6 +213,38 @@ def by_area(df):
     return out.reset_index()
 
 
+def case_copy(df):
+    """
+    DIAGNÓSTICO DE COPIA. Para cada ruta cbr y campo:
+      copy_rate           fracción de papers (con valor en el caso) donde la predicción es idéntica al caso
+      score_copied        puntuación del cbr en los papers donde copia
+      score_not_copied    puntuación del cbr en los papers donde NO copia
+      small_copied        puntuación de `small` (mismo modelo, sin caso) en esos mismos papers donde cbr copia
+      small_not_copied    ídem donde cbr no copia
+    Si score_copied es bajo y small_copied alto, copiar el caso estropea lo que el modelo sabría extraer solo.
+    """
+    cols = [c for c in df.columns if c.startswith("copy_")]
+    if not cols:
+        return pd.DataFrame()
+    out = []
+    small = df[df["config"] == "small"]
+    for (gen, cfg), g in df[df["route"].astype(str).str.startswith("cbr")].groupby(["generation", "config"], sort=False):
+        sm = small[small["generation"] == gen].groupby("arxiv_id").mean(numeric_only=True)
+        for fld in COPY_FIELDS:
+            c, m = f"copy_{fld}", PRIMARY_METRIC[fld]
+            if c not in g or m not in g:
+                continue
+            x = g[["arxiv_id", c, m]].dropna(subset=[c]).copy()
+            if x.empty:
+                continue
+            x["small"] = x["arxiv_id"].map(sm[m]) if m in sm else math.nan
+            cp, nc = x[x[c] == 1.0], x[x[c] == 0.0]
+            out.append({"generation": gen, "config": cfg, "field": fld, "n": len(x), "copy_rate": x[c].mean(),
+                        "n_copied": len(cp), "score_copied": cp[m].mean(), "small_copied": cp["small"].mean(),
+                        "score_not_copied": nc[m].mean(), "small_not_copied": nc["small"].mean()})
+    return pd.DataFrame(out)
+
+
 def resources(df):
     cols = [c for c in RESOURCE_COLS if c in df.columns]
     res = df.groupby(["generation", "config"], sort=False)[cols].mean().reset_index()
@@ -210,7 +273,8 @@ def plot(summary, out_dir):
         numeric = g[g["threshold"].apply(lambda t: isinstance(t, (int, np.integer)) or str(t).isdigit())]
         for ax, f in zip(axes, fields):
             col = PRIMARY_METRIC[f]
-            for route, style in (("cbr", "-o"), ("retrieval_only", "--s")):
+            variants = sorted(r for r in numeric["route"].unique() if str(r).startswith("cbr["))
+            for route, style in [("cbr", "-o"), ("retrieval_only", "--s")] + [(v, "-^") for v in variants]:
                 s = numeric[numeric["route"] == route].copy()
                 if s.empty:
                     continue
@@ -234,8 +298,8 @@ def plot(summary, out_dir):
         plt.close(fig)
 
 
-def write_markdown(summary, paired, res, path, margin):
-    lines = ["# Resultados P2MC-NeSy", ""]
+def write_markdown(summary, paired, res, path, margin, copy=None):
+    lines = ["# Resultados P2MC-NeSy", "", REPO_NOTE, ""]
     prim = [PRIMARY_METRIC[f] for f in FIELD_ORDER if PRIMARY_METRIC[f] in summary.columns]
     for gen, g in summary.groupby("generation"):
         lines += [f"## {gen}", "", "### Calidad (media por paper; n = papers evaluables)", ""]
@@ -250,6 +314,10 @@ def write_markdown(summary, paired, res, path, margin):
         rg = res[res["generation"] == gen]
         if not rg.empty:
             lines += ["", "### Recursos por paper", "", rg.to_markdown(index=False, floatfmt=".3f")]
+        cg = copy[copy["generation"] == gen] if copy is not None and not copy.empty else None
+        if cg is not None and not cg.empty:
+            lines += ["", "### Diagnóstico de copia (cbr frente al caso recuperado)", "",
+                      cg.drop(columns=["generation"]).to_markdown(index=False, floatfmt=".3f")]
         pg = paired[paired["generation"] == gen] if not paired.empty else paired
         if not pg.empty:
             lines += ["", f"### Diferencia pareada con la ruta LLM (no inferioridad, margen {margin})", "",
@@ -278,6 +346,12 @@ def main():
             "[--generation gen2026]")
     df, n_test = load_scores(out, profile, use_bertscore=args.bertscore, task_threshold=args.task_threshold)
     print(f"[eval] tareas: coincidencia por solapamiento >= {args.task_threshold} (columna tasks_f1) y exacta tras normalizar (tasks_exact_f1)")
+    if profile.get("open"):
+        print(f"[eval] MODO ABIERTO ({profile['name']}): área, datasets y métricas también por solapamiento >= "
+              f"{args.task_threshold} y sin alias (secundarias: *_exact_f1, *_alias_f1, category_exact)")
+    else:
+        print(f"[eval] modo cerrado ({profile['name']}): área = etiqueta oficial; datasets/métricas con alias")
+    print("[eval] " + REPO_NOTE)
     if df.empty:
         raise SystemExit("No hay predicciones que evaluar.")
     df.to_csv(out / "scores_per_paper.csv", index=False)
@@ -287,11 +361,14 @@ def main():
     paired.to_csv(out / "paired_vs_llm.csv", index=False)
     res = resources(df)
     res.to_csv(out / "resources.csv", index=False)
+    copy = case_copy(df)
+    if not copy.empty:
+        copy.to_csv(out / "case_copy.csv", index=False)
     areas = by_area(df)
     if not areas.empty:
         areas.to_csv(out / "summary_by_area.csv", index=False)
     try:
-        write_markdown(summary, paired, res, out / "summary.md", args.margin)
+        write_markdown(summary, paired, res, out / "summary.md", args.margin, copy)
     except ImportError:
         print("[eval] instala 'tabulate' para generar summary.md")
     plot(summary, out)
@@ -301,6 +378,9 @@ def main():
         print(summary[cols].round(3).to_string(index=False))
         print()
         print(res.round(3).to_string(index=False))
+        if not copy.empty:
+            print("\nDIAGNÓSTICO DE COPIA (cbr frente al caso recuperado; ver case_copy.csv)")
+            print(copy.round(3).to_string(index=False))
     print(f"\nResultados escritos en {out}/")
 
 

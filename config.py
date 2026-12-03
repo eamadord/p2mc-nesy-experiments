@@ -70,6 +70,30 @@ DATASETS = {
         "thresholds": [100, 500, 1000, 2000],
     },
 }
+
+# ---------------------------------------------------------------------------
+# Tres experimentos independientes sobre el MISMO corpus (cada uno escribe en results/<perfil>/)
+#   hetero         EXP 1 (congelado): mundo cerrado salvo tareas; un único modelo por ruta; el caso se da en todos
+#                  los campos. Área = etiqueta cerrada; datasets/métricas con alias.
+#   hetero_open    EXP 2: lo único que cambia es el mundo ABIERTO en todos los campos (el área es texto libre y se
+#                  evalúa, igual que tareas, datasets y métricas, por solapamiento >= umbral, sin alias).
+#   hetero_policy  EXP 3: sobre el EXP 2, política de caso distinta por campo (ver "case_policies").
+# Cada experimento PREDICE TODO desde cero (`experiment_cbr.py all --dataset <perfil>`). `init --from` existe solo
+# como atajo opcional para copiar corpus/partición/predicciones de otro experimento.
+# ---------------------------------------------------------------------------
+DATASETS["hetero_open"] = {**DATASETS["hetero"], "open": True}
+DATASETS["hetero_policy"] = {
+    **DATASETS["hetero_open"],
+    # nombre de la política -> campos que reciben el caso en el prompt (los demás se extraen sin caso).
+    # El repo nunca recibe caso: es único de cada paper y en P2MC lo extrae SOMEF, no el LLM.
+    "case_policies": {
+        "todos": ["name", "tasks", "category", "repo", "datasets", "metrics"],   # control: el caso en todos los campos
+        "cat": ["category"],
+        "vocab": ["category", "datasets", "metrics"],
+        "norepo": ["name", "tasks", "category", "datasets", "metrics"],
+    },
+    "thresholds": [2500],
+}
 DEFAULT_DATASET = "hetero"
 
 # Parámetros de inferencia comunes (iguales para todas las rutas).

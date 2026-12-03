@@ -60,7 +60,11 @@ class FieldPipeline:
         self.small_model = gen["small"]
         self.category_method = category_method or self.profile["llm_category_method"]
         self.labelset = config.category_labelset(self.profile)
-        specs = make_field_specs(self.labelset.labels, self.profile["category_question"])
+        # Perfil abierto (hetero): TODOS los campos son predicciones abiertas, incluida el área. El conjunto de
+        # etiquetas solo se usa para ENLAZAR el área en el JSON-LD de producción, nunca durante la extracción.
+        self.open_category = bool(self.profile.get("open"))
+        specs = make_field_specs(self.labelset.labels, self.profile["category_question"],
+                                 open_category=self.open_category)
 
         o = config.OLLAMA
         common = dict(client=client, host=o["host"], num_ctx=o["num_ctx"], num_predict=o["num_predict"],
@@ -99,19 +103,49 @@ class FieldPipeline:
                 out.append(t)
         return out
 
-    def _canonical_category_label(self, label):
+    def _category_value(self, label):
+        """Abierta: solo se limpian espacios. Cerrada (perfil kge): se canoniza a la etiqueta oficial."""
+        if self.open_category:
+            return " ".join(str(label or "").split())
         return self.labelset.canonical(label) or ""
 
+    @staticmethod
+    def _clean_repo(urls):
+        return [u for u in urls if re.match(r"^(https?://|www\.|github\.com|gitlab\.com)", u, re.I)]
+
     # ----------------------------------------------------------------- rutas
-    def run(self, route, paper, cases=None):
+    def extract_field(self, route, paper, field, cases=None, usage=None, inputs=None):
+        """
+        Extrae UN campo por la ruta indicada y devuelve las claves de `fields` que actualiza.
+        cases: lista de casos (dicts con "fields") que se muestran en el prompt de ESTE campo, o None.
+        """
+        inputs = inputs or build_field_inputs(paper)
+        extractor = self.large if route == "llm" else self.small
+        case_fields = [c["fields"] for c in (cases or [])] or None
+        if field == "category" and route == "llm" and self.category_method == "classifier":
+            # Solo tiene sentido con la taxonomía KGE (es con la que se entrenó).
+            return {"category": self._category_value(self._classify_category(paper.get("abstract")))}
+        value = extractor.extract(field, inputs[field], case_fields, usage)
+        if field == "tasks":
+            return {"tasks_raw": value, "tasks": self._clean_open_tasks(value)}
+        if field == "category":
+            return {"category": self._category_value(value)}
+        if field == "repo":
+            return {"repo": self._clean_repo(value)}
+        return {field: value}
+
+    def run(self, route, paper, cases=None, use_case_for=None):
         """
         route: "llm" | "cbr" | "small" | "retrieval_only"
         paper: dict de utils.paper_loader.load_corpus()
         cases: lista de casos recuperados (solo cbr / retrieval_only)
-        Devuelve (fields, usage_dict, wall_time_s)
+        use_case_for: solo en cbr; lista de campos que reciben el caso en el prompt (None = todos).
+                      Los demás campos se extraen sin caso, como en la ruta small.
+        Devuelve (fields, usage_dict, wall_time_s). usage_dict["by_field"] desglosa el uso por campo.
         """
         t0 = time.perf_counter()
         usage = Usage()
+        by_field = {}
         fields = _empty_fields()
 
         if route == "retrieval_only":
@@ -119,29 +153,21 @@ class FieldPipeline:
                 src = cases[0]["fields"]
                 for f in EXTRACTED_FIELDS:
                     fields[f] = copy.deepcopy(src.get(f, fields[f]))
+                fields["category"] = self._category_value(fields["category"])
         else:
             inputs = build_field_inputs(paper)
-            extractor = self.large if route == "llm" else self.small
-            use_cases = cases if route == "cbr" else None
-            case_fields = [c["fields"] for c in (use_cases or [])]
+            for field in EXTRACTED_FIELDS:
+                give_case = route == "cbr" and (use_case_for is None or field in use_case_for)
+                u = Usage()
+                fields.update(self.extract_field(route, paper, field, cases if give_case else None, u, inputs))
+                usage.merge(u)
+                by_field[field] = u.as_dict()
 
-            fields["name"] = extractor.extract("name", inputs["name"], case_fields, usage)
-            fields["tasks_raw"] = extractor.extract("tasks", inputs["tasks"], case_fields, usage)
-            fields["repo"] = extractor.extract("repo", inputs["repo"], case_fields, usage)
-            fields["datasets"] = extractor.extract("datasets", inputs["datasets"], case_fields, usage)
-            fields["metrics"] = extractor.extract("metrics", inputs["metrics"], case_fields, usage)
-
-            if route == "llm" and self.category_method == "classifier":
-                # Solo tiene sentido con la taxonomía KGE (es con la que se entrenó).
-                fields["category"] = self._classify_category(paper.get("abstract"))
-            else:
-                fields["category"] = extractor.extract("category", inputs["category"], case_fields, usage)
-
-            fields["tasks"] = self._clean_open_tasks(fields["tasks_raw"])
-
-        fields["category"] = self._canonical_category_label(fields["category"])
-        fields["repo"] = [u for u in fields["repo"] if re.match(r"^(https?://|www\.|github\.com|gitlab\.com)", u, re.I)]
-        return fields, usage.as_dict(), time.perf_counter() - t0
+        fields["repo"] = self._clean_repo(fields["repo"])
+        out = usage.as_dict()
+        if by_field:
+            out["by_field"] = by_field
+        return fields, out, time.perf_counter() - t0
 
 
 # =============================================================================
@@ -237,7 +263,7 @@ class ModelCardGenerator:
                 tasks.append(node)
         jsonld["mlTask"] = tasks
         jsonld.pop("modelCategory", None)
-        cat = self.fields.labelset.object(fields.get("category"))
+        cat = self.fields.labelset.object(fields.get("category"), fallback=fields.get("category") or None)
         if cat:
             jsonld[self.profile["jsonld_category_property"]] = cat
         jsonld["codeRepository"] = list(dict.fromkeys(fields.get("repo", [])))

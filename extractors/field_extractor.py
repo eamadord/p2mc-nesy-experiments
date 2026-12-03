@@ -24,11 +24,12 @@ SYSTEM_PROMPT = (
     "Use only the provided text. Never invent values. Answer only with JSON."
 )
 
-def make_field_specs(category_labels=None, category_question=None):
+def make_field_specs(category_labels=None, category_question=None, open_category=False):
     """
     Especificación de cada campo. Los ejemplos son deliberadamente de varios dominios
     para no sesgar al modelo hacia KGE cuando el corpus es heterogéneo.
     category_labels: lista cerrada de etiquetas (categorías KGE o áreas de investigación).
+    open_category: True = el modelo responde con TEXTO LIBRE (sin lista cerrada ni enum en el esquema JSON).
     """
     labels = list(category_labels or CATEGORY_LABELS)
     question = category_question or "Which category best describes the proposed model?"
@@ -45,12 +46,16 @@ def make_field_specs(category_labels=None, category_question=None):
             "key": "tasks",
             "type": "list",
         },
-        "category": {
+        "category": ({
+            "question": f"{question} Answer with the name of the area only, in a few words.",
+            "key": "category",
+            "type": "string",
+        } if open_category else {
             "question": f"{question} Choose exactly one of: " + "; ".join(labels) + ".",
             "key": "category",
             "type": "enum",
             "enum": labels,
-        },
+        }),
         "repo": {
             "question": "What is the URL of the official code repository of THIS paper "
                         "(e.g. GitHub)? Ignore links to datasets, other papers or third-party tools. "
@@ -159,6 +164,14 @@ class Usage:
         self.gen_tokens += _get(response, "eval_count") or 0
         self.compute_s += max(0.0, total - load)
         self.load_s += load
+
+    def merge(self, other):
+        self.calls += other.calls
+        self.prompt_tokens += other.prompt_tokens
+        self.gen_tokens += other.gen_tokens
+        self.compute_s += other.compute_s
+        self.load_s += other.load_s
+        self.failed_calls += other.failed_calls
 
     def as_dict(self):
         return {
@@ -285,7 +298,8 @@ class MockOllamaClient:
             m = re.search(r"\b([A-Z][A-Za-z0-9]*[A-Z][A-Za-z0-9-]*)\b", target)
             val = m.group(1) if m else ""
         elif key == "category":
-            enum = format["properties"]["category"]["enum"]
+            enum = format["properties"]["category"].get("enum") or [
+                "Graphs", "Natural Language Processing", "Computer Vision", "Knowledge graph embedding"]  # abierta
             val = enum[sum(map(ord, target[:200])) % len(enum)]
         elif key == "repository":
             val = re.findall(r"https?://github\.com/[\w.-]+/[\w.-]+", target)[:1]

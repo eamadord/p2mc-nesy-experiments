@@ -185,6 +185,53 @@ Recomendado para que los tiempos sean comparables: lanzar Ollama con `OLLAMA_NUM
 
 **Coste orientativo:** la fase `llm` recorre ~2.300 papers × 5 llamadas; la fase `cbr` recorre 400 papers × 4 umbrales × 3 semillas con el modelo pequeño. El script imprime la velocidad real y el tiempo restante cada 25 papers: úsalo para planificar.
 
+## Tres experimentos independientes
+
+Los tres usan el mismo corpus, la misma partición y los mismos modelos; cada uno escribe en su propia carpeta
+`results/<perfil>/`, de modo que se pueden comparar **pareados** y ninguno altera a los otros.
+
+| Perfil | Experimento | Qué cambia respecto al anterior |
+|---|---|---|
+| `hetero` | **EXP 1** (el ya ejecutado) | Mundo cerrado salvo tareas: área = etiqueta oficial de un vocabulario cerrado; datasets y métricas comparados con alias. Un único modelo por ruta; el caso se da en todos los campos |
+| `hetero_open` | **EXP 2** | Solo el **mundo abierto en todos los campos**: el área es texto libre y área, tareas, datasets y métricas se evalúan por solapamiento (>= umbral 0,6, sin alias). El pipeline es el mismo |
+| `hetero_policy` | **EXP 3** | Sobre el EXP 2, **política de caso distinta por campo** (`case_policies` en `config.py`): `cat` (caso solo en el área), `vocab` (área, datasets, métricas) y `norepo` (todos menos el repo). Los campos sin caso se extraen como en `small` |
+
+El **repo** no cambia en ningún experimento: es único de cada paper y en P2MC lo extrae SOMEF, no el LLM. Se
+reporta aparte del resto de la comparación del CBR.
+
+El **área** (`area`) la calcula `build_dataset.py` a partir del árbol de áreas de PwC: cada tarea de las tablas de
+evaluación pertenece a una o varias áreas y el paper recibe la más frecuente entre sus tareas. No corresponde a un campo
+existente de P2MC (la categoría KGE describía el modelo, el área describe el dominio); en el JSON-LD se publica como `schema:about`.
+
+Cada experimento **predice todo desde cero** (llm, small, cbr y oracle), de modo que sus predicciones son independientes y se
+puede ver cómo cambian de uno a otro. El corpus y la partición son los mismos (la partición viene fijada en el corpus).
+
+```bash
+# EXP 1: ya ejecutado (python experiment_cbr.py all --dataset hetero ...)
+
+# EXP 2: todo abierto
+python experiment_cbr.py all --dataset hetero_open --generation gen2026 --thresholds 100 500 1000 2000 2500
+python evaluate_predictions.py --dataset hetero_open
+
+# EXP 3: política de caso por campo (llm y small desde cero; después cbr[todos|cat|vocab|norepo] y oracle por política)
+python experiment_cbr.py all --dataset hetero_policy --generation gen2026
+python evaluate_predictions.py --dataset hetero_policy
+```
+
+Atajo opcional (NO es el camino por defecto): `init --from <perfil>` copia corpus, partición y predicciones de otro experimento y
+`refield --fields category` re-extrae solo el área. Solo es válido si los prompts de los demás campos no cambian, y las
+predicciones reaprovechadas no son independientes.
+La política del EXP 3 es **exploratoria**: se decide mirando el test del EXP 1, así que no debe presentarse como
+confirmatoria; para confirmarla haría falta una partición de validación aparte. `todos` es el control del propio experimento.
+
+### Diagnóstico de copia (`case_copy.csv`)
+
+En todos los experimentos, `evaluate_predictions.py` mide, para cada ruta cbr y campo, en qué fracción de papers la
+predicción es **idéntica** (tras normalizar) al valor del caso recuperado (`copy_rate`), y la puntuación cuando copia
+(`score_copied`) y cuando no (`score_not_copied`), junto a lo que sacó `small` (mismo modelo, sin caso) en esos mismos papers
+(`small_copied`, `small_not_copied`). Sirve para ver si el CBR pierde calidad porque el modelo pequeño copia un caso que
+no aplica en lugar de leer el paper.
+
 ## Resultados (`results/<perfil>/`)
 
 | Fichero | Contenido |
@@ -196,18 +243,19 @@ Recomendado para que los tiempos sean comparables: lanzar Ollama con `OLLAMA_NUM
 | `paired_vs_llm.csv` | Diferencia pareada con `llm`, IC95%, Wilcoxon y test de **no inferioridad** (margen `--margin`, 0.05 por defecto) |
 | `resources.csv` | Tiempo de extracción, cómputo LLM, tokens y llamadas por paper, también en proporción respecto a `llm` |
 | `f1_vs_threshold_<gen>.png` | Puntuación por campo frente al tamaño de la base de casos |
-| `summary_by_area.csv` | Solo `hetero`: puntuación por área y fracción de casos recuperados que son del mismo área |
+| `case_copy.csv` | Diagnóstico de copia de las rutas cbr (ver arriba) |
+| `summary_by_area.csv` | Solo perfiles hetero: puntuación por área y fracción de casos recuperados que son del mismo área |
 
 ## Métricas
 
 Exact match sobre entidades normalizadas, por campo y con su n (no se promedian campos con distinta cobertura):
 
 - **name**: `name_relaxed` (una forma normalizada contiene a la otra); también `name_exact` y `name_token_f1`. `--bertscore` añade BERTScore reescalado.
-- **category**: accuracy sobre el vocabulario cerrado del perfil (5 categorías KGE o las áreas elegidas).
+- **category**: accuracy sobre el vocabulario cerrado del perfil (5 categorías KGE o las áreas elegidas). En los perfiles **abiertos** (`hetero_open`, `hetero_policy`) el área es texto libre y acierta si solapa con la del GT (mismo criterio que las tareas, umbral 0,6); `category_exact` (mismas palabras) queda como secundaria.
 - **tasks**: F1 entre las tareas predichas (abiertas) y las del GT. Dos tareas coinciden si se **solapan** lo bastante: se normalizan (sin acentos, minúsculas, sin puntuación, en singular, sin palabras vacías) y se mide el coeficiente de Dice entre sus palabras; coinciden si alcanza el umbral (`--task-threshold`, **0,6**, elegido tras revisar pares reales: de 0,6 a 0,7 son coherentes y por debajo al menos la mitad no tienen relación; el Dice toma valores discretos, así que cualquier umbral entre 0,58 y 0,67 da lo mismo). Cada tarea se empareja con una sola. `tasks_exact_f1` es la misma medida pero exigiendo las mismas palabras. No hay vocabulario. Se evalúa `tasks_raw` (la salida del modelo), no el campo `tasks` de predicciones guardadas con una versión anterior, que solo conservaba las que encajaban en un vocabulario de PwC.
   Ningún umbral único separa bien todos los pares (`node classification` / `semi-supervised node classification` y `knowledge graph completion` / `knowledge graph embedding` puntúan igual, 0,67), así que el umbral se fijó con datos y conviene declararlo en el paper junto a su sensibilidad: `python scripts/tasks_threshold_report.py` enseña pares reales por banda de solapamiento y cómo cambia el F1 de cada ruta con el umbral, calculado todo sobre la misma foto de las predicciones.
 - **repo**: F1 sobre URLs normalizadas (`github.com/owner/repo`).
-- **datasets / metrics**: F1 sobre nombres normalizados con alias (MR = Mean Rank, Hits@10 = H@10 = HR@10...).
+- **datasets / metrics**: en el perfil cerrado, F1 sobre nombres normalizados con alias (MR = Mean Rank, Hits@10 = H@10 = HR@10...). En los **abiertos**, F1 por solapamiento (>= 0,6, emparejamiento uno a uno) sin alias, con una regla: si una entidad tiene un token con cifras que la otra no tiene, no coinciden (`FB15k-237` != `FB15k`, `Hits@10` != `Hits@1`). Secundarias: `*_exact_f1` (mismas palabras) y `*_alias_f1` (con el mapa de alias antiguo).
 
 Un campo sin GT no se evalúa (NaN); un campo con GT y predicción vacía puntúa 0.
 

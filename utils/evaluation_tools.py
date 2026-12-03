@@ -204,21 +204,34 @@ def task_tokens(task):
     return {t for t in normalize_task(task).split() if t not in _TASK_STOPWORDS}
 
 
-def task_similarity(a, b):
+def _digit_tokens(tokens):
+    return {t for t in tokens if any(ch.isdigit() for ch in t)}
+
+
+def entity_similarity(a, b, strict_numbers=False):
     """
-    Solapamiento entre dos tareas abiertas: coeficiente de Dice sobre sus palabras normalizadas
-    (2·|A∩B| / (|A|+|B|)), de 0 a 1. Es 1 si tienen las mismas palabras, y 0,86 entre
+    Solapamiento entre dos entidades abiertas (tarea, área, dataset, métrica): coeficiente de Dice sobre sus
+    palabras normalizadas (2·|A∩B| / (|A|+|B|)), de 0 a 1. Es 1 si tienen las mismas palabras, y 0,86 entre
     "knowledge graph completion task" y "knowledge graph completion".
+    strict_numbers=True: si una tiene un token con cifras que la otra no tiene, la similitud es 0. Sirve para
+    datasets y métricas, donde la cifra distingue entidades ("FB15k-237" != "FB15k", "Hits@10" != "Hits@1").
     """
     ta, tb = task_tokens(a), task_tokens(b)
     if not ta or not tb:
         return 1.0 if normalize_task(a) and normalize_task(a) == normalize_task(b) else 0.0
+    if strict_numbers and _digit_tokens(ta) != _digit_tokens(tb):
+        return 0.0
     return 2 * len(ta & tb) / (len(ta) + len(tb))
 
 
-def soft_prf(predictions, ground_truth, threshold=DEFAULT_TASK_THRESHOLD):
+def task_similarity(a, b):
+    """Solapamiento entre dos tareas abiertas (ver entity_similarity)."""
+    return entity_similarity(a, b)
+
+
+def soft_prf(predictions, ground_truth, threshold=DEFAULT_TASK_THRESHOLD, strict_numbers=False):
     """
-    P/R/F1 de tareas con coincidencia por SOLAPAMIENTO: dos tareas coinciden si su Dice >= threshold, y cada
+    P/R/F1 de entidades abiertas con coincidencia por SOLAPAMIENTO: dos tareas coinciden si su Dice >= threshold, y cada
     tarea se empareja como máximo con otra (se asignan primero los pares más parecidos).
     Devuelve (nan, nan, nan) si el ground truth no tiene tareas.
     """
@@ -235,7 +248,8 @@ def soft_prf(predictions, ground_truth, threshold=DEFAULT_TASK_THRESHOLD):
         return math.nan, math.nan, math.nan
     if not P:
         return 0.0, 0.0, 0.0
-    cands = sorted(((task_similarity(p, g), i, j) for i, p in enumerate(P) for j, g in enumerate(G)), reverse=True)
+    cands = sorted(((entity_similarity(p, g, strict_numbers), i, j) for i, p in enumerate(P) for j, g in enumerate(G)),
+                   reverse=True)
     used_p, used_g, tp = set(), set(), 0
     for sim, i, j in cands:
         if sim + 1e-9 < threshold:
@@ -339,6 +353,42 @@ def category_accuracy(prediction, ground_truth, labelset=None):
     return float(canon(prediction) == gt)
 
 
+def open_category_match(prediction, ground_truth, threshold=DEFAULT_TASK_THRESHOLD):
+    """
+    Área/categoría ABIERTA: acierta si la predicción (texto libre) solapa con la del ground truth (Dice >=
+    threshold tras normalizar). "Graphs" = "graph"; "Natural Language Processing" ~ "Natural Language
+    Processing (NLP)". NaN si el ground truth no tiene valor.
+    """
+    gts = ground_truth if isinstance(ground_truth, list) else [ground_truth]
+    gts = [g for g in gts if g and normalize_task(g)]
+    if not gts:
+        return math.nan
+    pred = prediction[0] if isinstance(prediction, list) and prediction else prediction
+    if not pred or not normalize_task(pred):
+        return 0.0
+    return float(any(entity_similarity(pred, g) + 1e-9 >= threshold for g in gts))
+
+
+# ---------------------------------------------------------------------------
+# Diagnóstico de copia (CBR): ¿la predicción es idéntica al valor del caso recuperado?
+# ---------------------------------------------------------------------------
+def same_as_case(field, pred_fields, case_fields):
+    """
+    1.0 si la predicción de `field` es IDÉNTICA (tras normalizar) al valor del caso, 0.0 si no, NaN si el caso no
+    tiene valor para ese campo (no hay nada que copiar). Los campos de lista se comparan como conjuntos.
+    """
+    if field == "tasks":
+        p, c = open_tasks(pred_fields), open_tasks(case_fields)
+    else:
+        p, c = pred_fields.get(field), case_fields.get(field)
+    norm = {"name": normalize_name, "repo": normalize_url}.get(field, normalize_task)
+    as_set = lambda v: {norm(x) for x in ([v] if isinstance(v, str) else (v or [])) if norm(x)}
+    cs = as_set(c)
+    if not cs:
+        return math.nan
+    return float(as_set(p) == cs)
+
+
 # ---------------------------------------------------------------------------
 # BERTScore opcional (solo nombre del modelo)
 # ---------------------------------------------------------------------------
@@ -380,17 +430,27 @@ PRIMARY_METRIC = {
 }
 
 
-def score_paper(pred, gt, labelset=None, task_threshold=DEFAULT_TASK_THRESHOLD, extra_task_thresholds=()):
+def score_paper(pred, gt, labelset=None, task_threshold=DEFAULT_TASK_THRESHOLD, extra_task_thresholds=(),
+                open_mode=False):
     """
     pred: dict con name (str), category (str), tasks, repo, datasets, metrics (listas)
     gt:   dict con las mismas claves (ground truth)
     labelset:   vocabulario del campo cerrado (category_mapper.LabelSet); None = taxonomía KGE.
+    open_mode:  True = TODOS los campos son predicciones abiertas (perfil hetero): categoría/área, tareas,
+                datasets y métricas se comparan tras normalizar y por solapamiento (>= task_threshold), sin
+                alias ni vocabularios. Las comparaciones con alias o exactas se guardan como columnas
+                secundarias (*_alias_f1, *_exact_f1, category_exact). False = comportamiento anterior (kge).
     Devuelve un dict plano {campo_metrica: valor}; NaN = campo no evaluable.
     """
     out = {}
     ns = name_scores(pred.get("name"), gt.get("name"))
     out["name_exact"], out["name_relaxed"], out["name_token_f1"] = ns["exact"], ns["relaxed"], ns["token_f1"]
-    out["category_acc"] = category_accuracy(pred.get("category"), gt.get("category"), labelset)
+    if open_mode:
+        out["category_acc"] = open_category_match(pred.get("category"), gt.get("category"), task_threshold)
+        out["category_exact"] = (math.nan if not normalize_task(gt.get("category") or "")
+                                 else float(normalize_task(pred.get("category") or "") == normalize_task(gt["category"])))
+    else:
+        out["category_acc"] = category_accuracy(pred.get("category"), gt.get("category"), labelset)
 
     # Tareas ABIERTAS: coincidencia por solapamiento (>= task_threshold) y, como referencia, coincidencia
     # exacta tras normalizar. No hay vocabulario.
@@ -400,12 +460,17 @@ def score_paper(pred, gt, labelset=None, task_threshold=DEFAULT_TASK_THRESHOLD, 
     for th in extra_task_thresholds:      # F1 con otros umbrales, de la MISMA predicción (análisis de sensibilidad)
         out[f"tasks_f1_t{round(th * 100):03d}"] = soft_prf(predicted_tasks, gt.get("tasks"), th)[2]
 
-    for field, normalizer in (
-        ("repo", normalize_url),
-        ("datasets", normalize_dataset),
-        ("metrics", normalize_metric),
-    ):
-        p, r, f = set_prf(pred.get(field), gt.get(field), normalizer)
-        out[f"{field}_p"], out[f"{field}_r"], out[f"{field}_f1"] = p, r, f
+    p, r, f = set_prf(pred.get("repo"), gt.get("repo"), normalize_url)
+    out["repo_p"], out["repo_r"], out["repo_f1"] = p, r, f
+
+    for field, alias_normalizer in (("datasets", normalize_dataset), ("metrics", normalize_metric)):
+        if open_mode:
+            out[f"{field}_p"], out[f"{field}_r"], out[f"{field}_f1"] = soft_prf(
+                pred.get(field), gt.get(field), task_threshold, strict_numbers=True)
+            out[f"{field}_exact_f1"] = set_prf(pred.get(field), gt.get(field), normalize_task)[2]
+            out[f"{field}_alias_f1"] = set_prf(pred.get(field), gt.get(field), alias_normalizer)[2]
+        else:
+            p, r, f = set_prf(pred.get(field), gt.get(field), alias_normalizer)
+            out[f"{field}_p"], out[f"{field}_r"], out[f"{field}_f1"] = p, r, f
 
     return out

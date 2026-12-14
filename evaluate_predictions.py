@@ -109,6 +109,11 @@ def load_scores(results_dir, profile, use_bertscore=False, task_threshold=DEFAUL
     for gen_dir in sorted(d for d in results_dir.iterdir() if (d / "predictions").is_dir()):
         llm_fields = {}
         llm_path = gen_dir / "predictions" / "llm.jsonl"
+        meta_path = gen_dir / "run_meta" / "cbr.json"
+        if meta_path.is_file():      # los casos pueden venir de otra generación (--cases-from)
+            src = json.loads(meta_path.read_text()).get("cases_from")
+            if src and src != gen_dir.name:
+                llm_path = gen_dir.parent / src / "predictions" / "llm.jsonl"
         if llm_path.is_file():
             with open(llm_path, encoding="utf-8") as f:
                 for line in f:
@@ -199,6 +204,34 @@ def paired_vs_llm(df, margin):
                     "wilcoxon_p": wilcoxon_p(d),
                     f"non_inferior_margin_{margin}": bool(lo > -margin) if not math.isnan(lo) else None,
                 })
+    return pd.DataFrame(rows)
+
+
+def paired_vs_reference(df, ref_gen, margin):
+    """
+    Diferencia pareada de TODAS las rutas (de todas las generaciones) frente a la ruta `llm` de la generación de
+    referencia (p. ej. gen2024orig = P2MC original). Mismos papers, IC95% bootstrap, no inferioridad con margen.
+    """
+    base_rows = df[(df["generation"] == ref_gen) & (df["config"] == "llm")]
+    if base_rows.empty:
+        raise SystemExit(f"No hay predicciones `llm` de la generación de referencia {ref_gen}.")
+    cols = list(PRIMARY_METRIC.values())
+    base = base_rows.groupby("arxiv_id")[cols].mean()
+    rows = []
+    for (gen, cfg), h in df.groupby(["generation", "config"], sort=False):
+        if gen == ref_gen and cfg == "llm":
+            continue
+        other = h.groupby("arxiv_id")[cols].mean()
+        for field, col in PRIMARY_METRIC.items():
+            j = pd.concat([base[col].rename("ref"), other[col].rename("other")], axis=1).dropna()
+            if j.empty:
+                continue
+            d = (j["other"] - j["ref"]).values
+            lo, hi = bootstrap_ci(d)
+            rows.append({"reference": f"{ref_gen}/llm", "generation": gen, "config": cfg, "field": field, "metric": col,
+                         "n_paired": len(d), "ref_mean": j["ref"].mean(), "config_mean": j["other"].mean(),
+                         "diff": d.mean(), "diff_ci_lo": lo, "diff_ci_hi": hi, "wilcoxon_p": wilcoxon_p(d),
+                         f"non_inferior_margin_{margin}": bool(lo > -margin) if not math.isnan(lo) else None})
     return pd.DataFrame(rows)
 
 
@@ -334,6 +367,9 @@ def main():
     ap.add_argument("--task-threshold", type=float, default=DEFAULT_TASK_THRESHOLD,
                     help="solapamiento mínimo (Dice, 0-1) para dar dos tareas por la misma; 1 = mismas palabras. "
                          "Provisional: decídelo con scripts/tasks_threshold_report.py")
+    ap.add_argument("--reference", default=None, metavar="GEN",
+                    help="además de paired_vs_llm.csv, escribe paired_vs_reference.csv: todas las rutas frente a la "
+                         "ruta `llm` de esta generación (p. ej. gen2024orig = P2MC original)")
     ap.add_argument("--bertscore", action="store_true", help="añade BERTScore reescalado para el nombre")
     args = ap.parse_args()
 
@@ -359,6 +395,10 @@ def main():
     summary.to_csv(out / "summary.csv", index=False)
     paired = paired_vs_llm(df, args.margin)
     paired.to_csv(out / "paired_vs_llm.csv", index=False)
+    if args.reference:
+        pr = paired_vs_reference(df, args.reference, args.margin)
+        pr.to_csv(out / "paired_vs_reference.csv", index=False)
+        print(f"[eval] paired_vs_reference.csv: referencia = {args.reference}/llm ({len(pr)} filas)")
     res = resources(df)
     res.to_csv(out / "resources.csv", index=False)
     copy = case_copy(df)

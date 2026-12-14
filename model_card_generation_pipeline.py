@@ -59,6 +59,7 @@ class FieldPipeline:
         self.profile = profile or config.dataset_profile()
         self.large_models = dict(gen["large"])
         self.small_model = gen["small"]
+        self.inputs_mode = gen.get("inputs", "ours")     # "original" reproduce las entradas del P2MC publicado
         self.category_method = category_method or self.profile["llm_category_method"]
         self.labelset = config.category_labelset(self.profile)
         # Perfil abierto (hetero): TODOS los campos son predicciones abiertas, incluida el área. El conjunto de
@@ -120,7 +121,7 @@ class FieldPipeline:
         Extrae UN campo por la ruta indicada y devuelve las claves de `fields` que actualiza.
         cases: lista de casos (dicts con "fields") que se muestran en el prompt de ESTE campo, o None.
         """
-        inputs = inputs or build_field_inputs(paper)
+        inputs = inputs or build_field_inputs(paper, self.inputs_mode)
         extractor = self.large if route == "llm" else self.small
         case_fields = [c["fields"] for c in (cases or [])] or None
         if field == "category" and route == "llm" and self.category_method == "classifier":
@@ -156,7 +157,7 @@ class FieldPipeline:
                     fields[f] = copy.deepcopy(src.get(f, fields[f]))
                 fields["category"] = self._category_value(fields["category"])
         else:
-            inputs = build_field_inputs(paper)
+            inputs = build_field_inputs(paper, self.inputs_mode)
             for field in EXTRACTED_FIELDS:
                 give_case = route == "cbr" and (use_case_for is None or field in use_case_for)
                 u = Usage()

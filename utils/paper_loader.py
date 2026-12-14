@@ -116,9 +116,23 @@ def _sentences_with_urls(text, budget):
     return "\n".join(kept)[:budget]
 
 
-def build_field_inputs(paper):
+# Presupuesto del modo "original" (~12.000 tokens: cabe en num_ctx=16384 junto al prompt y la respuesta).
+ORIGINAL_CHAR_BUDGET = 48000
+
+
+def build_field_inputs(paper, mode="ours"):
     """
-    Devuelve un dict campo -> texto de entrada. Mismo texto para todas las rutas.
+    mode="original": reproduce las ENTRADAS del pipeline P2MC publicado (oeg-upm/p2mc, backend/model_card_generation_pipeline.py):
+      name      : texto completo
+      tasks     : abstract
+      category  : abstract
+      repo      : texto completo
+      datasets  : secciones (o texto completo, o abstract) + tablas
+      metrics   : ídem
+    Es una REPRODUCCIÓN de las entradas con los prompts de este repo, no el código original; el texto largo se
+    trunca a ORIGINAL_CHAR_BUDGET caracteres (el original lo trunca en silencio en Ollama).
+
+    mode="ours" (por defecto): entradas de los experimentos, mismo texto para todas las rutas.
       name      : título + abstract + inicio del texto (introducción)
       tasks     : título + abstract
       category  : título + abstract
@@ -131,6 +145,20 @@ def build_field_inputs(paper):
     full_text = paper.get("full_text") or ""
     sections = paper.get("sections") or ""
     tables_tsv = paper.get("tables_tsv") or ""
+
+    if mode == "original":
+        long_ctx = (sections or full_text or abstract)[:ORIGINAL_CHAR_BUDGET]
+        exp_ctx = f"Experimental sections:\n{long_ctx}" + (f"\n\nTables:\n{tables_tsv}" if tables_tsv else "")
+        return {
+            "name": full_text[:ORIGINAL_CHAR_BUDGET] or abstract,
+            "tasks": abstract,
+            "category": abstract,
+            "repo": full_text[:ORIGINAL_CHAR_BUDGET],
+            "datasets": exp_ctx,
+            "metrics": exp_ctx,
+        }
+    if mode != "ours":
+        raise ValueError(f"mode desconocido: {mode}")
 
     head = f"Title: {title}\n\nAbstract: {abstract}"
     name_ctx = f"{head}\n\nBeginning of the paper:\n{full_text}"[: CHAR_BUDGET["name"]]

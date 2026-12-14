@@ -23,6 +23,20 @@ GENERATIONS = {
         },
         "small": "qwen2.5:1.5b",
     },
+    # Pipeline P2MC publicado: mismos modelos que gen2024 y las ENTRADAS del original (texto completo para nombre y repo,
+    # abstract para tareas y categoría, secciones+tablas para datasets y métricas). Solo se usa su ruta `llm`.
+    "gen2024orig": {
+        "large": {
+            "name": "llama3.1:8b",
+            "tasks": "llama3.1:8b",
+            "repo": "llama3.1:8b",
+            "datasets": "qwen2.5:7b",
+            "metrics": "qwen2.5:7b",
+            "category": "llama3.1:8b",
+        },
+        "small": "qwen2.5:1.5b",
+        "inputs": "original",
+    },
     # Modelos actuales (2026). Qwen3.5 small: 0.8B/2B/4B/9B, en Ollama desde marzo de 2026.
     "gen2026": {
         "large": {
@@ -93,6 +107,17 @@ DATASETS["hetero_policy"] = {
         "norepo": ["name", "tasks", "category", "datasets", "metrics"],
     },
     "thresholds": [2500],
+}
+# EXP 4: pipeline P2MC original frente a la ruta ligera en el dominio para el que se diseñó (KGE, mundo cerrado).
+# Generaciones: gen2024orig (P2MC original: solo ruta llm) y gen2026 (llm, small, cbr[politica]).
+# En el perfil kge la ruta `llm` clasifica la categoría con el clasificador TF-IDF+SVC (como el original), en cualquier generación.
+DATASETS["kge_orig"] = {
+    **DATASETS["kge"],
+    "case_policies": {
+        "todos": ["name", "tasks", "category", "repo", "datasets", "metrics"],   # control: el caso en todos los campos
+        "cat": ["category"],
+    },
+    "thresholds": [1900],
 }
 DEFAULT_DATASET = "hetero"
 

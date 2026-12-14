@@ -308,9 +308,12 @@ def _policies(args):
 
 def phase_cbr(args):
     corpus, split, emb = load_state()
-    llm_preds = {r["arxiv_id"]: r for r in _read_jsonl(pred_dir(args.generation) / "llm.jsonl")}
+    case_gen = args.cases_from or args.generation
+    llm_preds = {r["arxiv_id"]: r for r in _read_jsonl(pred_dir(case_gen) / "llm.jsonl")}
     if not llm_preds:
-        raise SystemExit("Faltan las predicciones LLM. Ejecuta primero la fase 'llm'.")
+        raise SystemExit(f"Faltan las predicciones LLM de {case_gen}. Ejecuta primero la fase 'llm' con --generation {case_gen}.")
+    if case_gen != args.generation:
+        print(f"[cbr] los casos vienen de las predicciones `llm` de {case_gen}")
     pipeline = make_pipeline(args)
     if not args.mock:
         warm_up(pipeline.small, [pipeline.small_model])
@@ -343,7 +346,7 @@ def phase_cbr(args):
                 out = pred_dir(args.generation) / f"{route}_{tag}.jsonl"
                 run_route(pipeline, route, split["test"], corpus, out, retrieve=retrieve,
                           label=f"{route} {tag}")
-    save_run_meta(args.generation, "cbr", pipeline, {"k": k, "case_policies": policies})
+    save_run_meta(args.generation, "cbr", pipeline, {"k": k, "case_policies": policies, "cases_from": case_gen})
 
 
 def phase_oracle(args):
@@ -461,7 +464,7 @@ def phase_refield(args):
                     else:
                         r["fields"][f] = src.get(f, r["fields"].get(f))
             else:
-                inputs = build_field_inputs(corpus[pid])
+                inputs = build_field_inputs(corpus[pid], pipeline.inputs_mode)
                 for f in fields:
                     give = route == "cbr" and (policy is None or f in policy)
                     u = config_usage()
@@ -509,6 +512,9 @@ def main():
                     help="tamaños de la base de casos (por defecto los de config.py); p. ej. --thresholds 100 500")
     ap.add_argument("--seeds", type=int, nargs="+", default=None, metavar="S",
                     help="semillas de ordenación del pool (por defecto las de config.py); p. ej. --seeds 0")
+    ap.add_argument("--cases-from", dest="cases_from", default=None, choices=sorted(config.GENERATIONS), metavar="GEN",
+                    help="cbr: generación cuyas predicciones `llm` se usan como casos (por defecto la misma). "
+                         "p. ej. --generation gen2026 --cases-from gen2024orig: casos generados por el pipeline original")
     ap.add_argument("--k", type=int, default=None, help="casos recuperados (por defecto config.EXPERIMENT['k'])")
     ap.add_argument("--from", dest="src", default=None, metavar="PERFIL",
                     help="init: experimento del que se copian corpus, partición y predicciones")

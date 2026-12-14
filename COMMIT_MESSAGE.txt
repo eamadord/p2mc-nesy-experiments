@@ -1,0 +1,9 @@
+Experimento 4: comparación con el pipeline P2MC original (KGE)
+
+- config: generación gen2024orig (entradas del original) y perfil kge_orig
+- paper_loader: build_field_inputs(mode="original")
+- pipeline: inputs_mode desde la generación
+- experiment_cbr: --cases-from (casos generados por otra generación)
+- evaluate_predictions: --reference (paired_vs_reference.csv) y casos de otra generación en case_copy
+- scripts/bench_timing.py: coste con bloques intercalados (tiempo, tokens, VRAM)
+- README_EXPERIMENTS.md

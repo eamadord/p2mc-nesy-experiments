@@ -286,3 +286,36 @@ Evaluación (no predice nada; reutiliza las predicciones de cualquier experiment
 Salidas en `results/<perfil>/`: `linking_per_paper.csv`, `linking_summary.csv/.md`, `link_cache.json`.
 No hay GT enlazado: el GT se enlaza con el mismo enlazador, así que `uri_f1` mide si cada ruta acaba en el mismo
 nodo que la verdad, no la precisión del enlazador (para eso, `--sample`).
+
+## Experimento 4: comparación con el pipeline P2MC original (KGE, mundo cerrado)
+
+Perfil `kge_orig` (400 papers de test de KGE, categoría con el clasificador TF-IDF+SVC, igual que el original).
+Cada brazo se predice desde cero; no se toca nada de los experimentos 1-3.
+
+| Brazo | Generación | Ruta | Qué es |
+|---|---|---|---|
+| A0 | `gen2024orig` | `llm` | P2MC original: llama3.1:8b / qwen2.5:7b con las ENTRADAS del original (texto completo para nombre y repo, abstract para tareas y categoría, secciones+tablas para datasets y métricas) |
+| A2 | `gen2026` | `llm` | modelo grande actual, entradas del repo |
+| A3 | `gen2026` | `small` | modelo pequeño sin caso |
+| A4 | `gen2026` | `cbr[cat]` | pequeño + caso en la categoría, **casos generados por A0** (`--cases-from gen2024orig`) |
+| A5 | `gen2026` | `cbr[todos]` | control: caso en todos los campos |
+
+Nota: A0 es una reproducción de las entradas del original con los prompts de este repo, no el código original.
+
+```bash
+python experiment_cbr.py prepare --dataset kge_orig            # (o `init --from kge` para reutilizar la caché)
+python experiment_cbr.py llm   --dataset kge_orig --generation gen2024orig
+python experiment_cbr.py llm   --dataset kge_orig --generation gen2026
+python experiment_cbr.py small --dataset kge_orig --generation gen2026
+python experiment_cbr.py cbr   --dataset kge_orig --generation gen2026 --cases-from gen2024orig
+python experiment_cbr.py oracle --dataset kge_orig --generation gen2026       # opcional
+python evaluate_predictions.py --dataset kge_orig --reference gen2024orig
+# coste con bloques intercalados (mismos papers, mismo proceso):
+python scripts/bench_timing.py --dataset kge_orig --arms A0=gen2024orig:llm A2=gen2026:llm A3=gen2026:small A4=gen2026:cbr:cat \
+       --cases-from gen2024orig --n 60 --block 10
+```
+Salidas: `paired_vs_reference.csv` (cada ruta frente a A0, IC95% bootstrap y no inferioridad con margen 0,05),
+`timing_interleaved.csv` / `timing_interleaved_summary.csv`.
+
+Comprobaciones previas: (1) que `utils/taxonomy_classifier.joblib` no se haya entrenado con los 400 papers de test;
+(2) que la caché KGE (XML/OCR) esté completa; (3) la ruta repo se informa aparte (el original la extrae con el LLM sobre el texto completo).

@@ -257,6 +257,22 @@ class UriFetcher:
 
     import re
 
+    def guess_task_uri(self, task_name):
+        """
+        LPWC nombra las tareas como /task/<slug>. Se predice la URI y se comprueba con ASK.
+        Devuelve la URI si existe en LPWC y None si no existe. Si el endpoint falla, la excepción se propaga
+        (para que el llamador distinga "no existe" de "no se pudo consultar").
+        """
+        slug = re.sub(r'[^a-z0-9]+', '-', str(task_name).lower()).strip('-')
+        if not slug:
+            return None
+        predicted_uri = f"https://linkedpaperswithcode.com/task/{slug}"
+        response = requests.get(self.LPWC_ENDPOINT, params={"query": f"ASK {{ <{predicted_uri}> ?p ?o }}"},
+                                headers={"Accept": "application/sparql-results+json"}, timeout=30)
+        response.raise_for_status()
+        return predicted_uri if response.json().get("boolean", False) else None
+
+
     def guess_dataset_uri(self, dataset_name):
 
         # Given that LPWC follows an easily predictable way of naming its URIs for datasets we use the same format to "guess" the URI, which we then check with LPWC

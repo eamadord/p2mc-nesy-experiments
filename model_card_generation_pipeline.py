@@ -27,6 +27,7 @@ import copy
 import json
 import re
 import time
+from pathlib import Path
 from datetime import datetime
 
 import joblib
@@ -201,6 +202,7 @@ class ModelCardGenerator:
             self._template = json.load(f)
         self._uri_builder = UriBuilder()
         self._uri_fetcher = None
+        self._linker = None
         self._summarizer = None
 
     # ---------------------------------------------------------------- helpers
@@ -215,14 +217,18 @@ class ModelCardGenerator:
         slug = re.sub(r"[^a-z0-9]+", "-", canon.lower()).strip("-") or "unknown-metric"
         return f"{UriBuilder.BASE_URI}/metric/{slug}"
 
+    def _linker_(self):
+        """Enlazador de tareas y datasets (vocabulario -> endpoint LPWC -> URI propia), con caché en disco."""
+        if self._linker is None:
+            from utils.linker import Linker
+            self._linker = Linker(fetcher=self._fetcher() if self.resolve_uris else None,
+                                  task_matcher=self.fields.task_matcher,
+                                  cache_path=Path(self.case_dir) / "link_cache.json",
+                                  offline=not self.resolve_uris)
+        return self._linker
+
     def _dataset_uri(self, dataset):
-        uri = None
-        if self.resolve_uris:
-            try:
-                uri = self._fetcher().guess_dataset_uri(dataset)
-            except Exception:
-                uri = None
-        return uri or self._uri_builder.build_dataset_uri(dataset)
+        return self._linker_().link_dataset(dataset)[0] or self._uri_builder.build_dataset_uri(dataset)
 
     def _author_uri(self, author, arxiv_id):
         uri = None
@@ -255,9 +261,9 @@ class ModelCardGenerator:
         # (URI de Linked Papers With Code); si no encaja, se conserva con una URI propia en lugar de descartarla.
         tasks, seen_ids = [], set()
         for t in fields.get("tasks", []):
-            m = self.fields.task_matcher.match_task(t)
-            node = ({"@id": m["uri"], "name": m["name"]} if m else
-                    {"@id": f"{UriBuilder.BASE_URI}/task/{re.sub(r'[^a-z0-9]+', '-', t.lower()).strip('-')}", "name": t})
+            uri, _source = self._linker_().link_task(t)
+            node = {"@id": uri or f"{UriBuilder.BASE_URI}/task/{re.sub(r'[^a-z0-9]+', '-', t.lower()).strip('-')}",
+                    "name": t}
             if node["@id"] not in seen_ids:
                 seen_ids.add(node["@id"])
                 tasks.append(node)
@@ -288,6 +294,7 @@ class ModelCardGenerator:
             jsonld.pop("referencePublication", None)
             jsonld.pop("description", None)
             jsonld.pop("keywords", None)
+        self._linker_().save()
         return self._clean_empty(jsonld)
 
     def _enrichment(self, paper, authors):

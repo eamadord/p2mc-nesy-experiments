@@ -267,3 +267,22 @@ Un campo sin GT no se evalúa (NaN); un campo con GT y predicción vacía puntú
 - El umbral de solapamiento de las tareas (0,6) es una decisión metodológica: se fijó revisando pares reales y hay que declararlo en el paper junto a la sensibilidad del F1 al umbral (`scripts/tasks_threshold_report.py`). Con un solapamiento de palabras algunos pares quedan mal clasificados en cualquier umbral (por ejemplo, `summarization` frente a `Code Summarization`). El vocabulario de tareas (`tasks.json`) solo se usa en producción para enlazar URIs en el JSON-LD; el experimento no lo necesita.
 - GROBID a veces parte las URLs con espacios (`github.com/dalab/hyperbolic_ cones`), lo que penaliza el campo repo en todas las rutas.
 - El clasificador de categorías (`utils/taxonomy_classifier.joblib`) se entrenó con `dataset_con_rutas_xml.json`: hay que documentar con qué papers, por si se solapan con los 62 del test. Se serializó con scikit-learn 1.5.
+
+## Enlazado a LPWC (tareas y datasets)
+
+`utils/linker.py` resuelve cada mención a una URI: **tareas** = vocabulario local → endpoint LPWC (`ASK` sobre
+`/task/<slug>`, también sin la palabra final "task") → URI propia; **datasets** = endpoint LPWC (nombre tal cual, sin
+paréntesis y sin "dataset/benchmark" final) → URI propia. Solo vocabulario y endpoint cuentan como "enlazado a LPWC".
+Si el endpoint falla, la mención recibe URI propia pero NO se cachea (se reintenta). El pipeline de producción
+(`build_jsonld`) usa este enlazador y guarda la caché en `data/case_base/link_cache.json`.
+
+Evaluación (no predice nada; reutiliza las predicciones de cualquier experimento):
+
+    python evaluate_linking.py --dataset hetero_open --count-only   # cadenas únicas a enlazar
+    python evaluate_linking.py --dataset hetero_open                # necesita acceso a linkedpaperswithcode.com
+    python evaluate_linking.py --dataset hetero_open --offline      # solo vocabulario local
+    python evaluate_linking.py --dataset hetero_open --sample 100   # muestra para validar a mano
+
+Salidas en `results/<perfil>/`: `linking_per_paper.csv`, `linking_summary.csv/.md`, `link_cache.json`.
+No hay GT enlazado: el GT se enlaza con el mismo enlazador, así que `uri_f1` mide si cada ruta acaba en el mismo
+nodo que la verdad, no la precisión del enlazador (para eso, `--sample`).
